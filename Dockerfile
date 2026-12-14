@@ -61,8 +61,15 @@ ENV NODE_OPTIONS=--enable-source-maps
 # here would not. The manifests are deleted afterwards so ${LAMBDA_TASK_ROOT}
 # holds only node_modules plus the bundle — the bundle is CJS, and a stray
 # package.json is one more thing that could change how node reads it.
+#
+# npm itself goes too, in the same layer. Nothing runs it after this line: the
+# handler, both wrappers (secrets-wrapper, datadog_wrapper) and the
+# release-candidate verify command all call node directly. The copy the base
+# image ships carries its own bundled dependencies (tar, undici,
+# brace-expansion), which show up as image findings whenever they fall behind.
 COPY --from=builder /app/package.json /app/package-lock.json ./
-RUN npm ci --omit=dev && rm -f package.json package-lock.json
+RUN npm ci --omit=dev && rm -f package.json package-lock.json && \
+    rm -rf /var/lang/lib/node_modules/npm /var/lang/bin/npm /var/lang/bin/npx
 COPY --from=datadog-extension /opt/. /opt/
 CMD ["node_modules/datadog-lambda-js/dist/handler.handler"]
 
