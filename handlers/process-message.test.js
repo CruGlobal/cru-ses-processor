@@ -39,9 +39,15 @@ describe('`process-message` lambda function', () => {
     mockSnsSend.mockRejectedValueOnce(new Error('Ohh noes!!!'))
     mockSend.mockResolvedValue({})
 
-    await expect(handler({ Records: [{ Sns: { Message: JSON.stringify(deliveryMessage) } }] }))
+    await expect(handler({ Records: [{ Sns: { MessageId: 'sns-message-id', Message: JSON.stringify(deliveryMessage) } }] }))
       .rejects.toThrow('Ohh noes!!!')
-    expect(rollbar.error).toHaveBeenCalled()
+    expect(rollbar.error).toHaveBeenCalledWith('process-message error', expect.any(Error), {
+      recordCount: 1,
+      snsMessageId: 'sns-message-id',
+      notificationType: 'Delivery',
+      mailMessageId: deliveryMessage.mail.messageId
+    })
+    expect(JSON.stringify(rollbar.error.mock.calls[0][2])).not.toContain('@')
   })
 
   it('short circuits if notificationType is invalid', async () => {
