@@ -31,7 +31,7 @@
   "dependencies": {
     "@aws-sdk/client-sns": "^3.1131.0",
     "datadog-lambda-js": "^12.144.0",
-    "dd-trace": "^5.138.0",
+    "dd-trace": "^6.28.0",
     "lodash": "^4.18.1",
     "rollbar": "^2.26.5",
     "source-map-support": "^0.5.21"
