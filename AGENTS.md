@@ -127,6 +127,14 @@ reports `rollback-safe (no database migrations)`. Nothing to configure.
   Keep it that way: an unpinned input means two builds of the same commit can
   produce different runtimes, which is exactly what promoting a digest is meant
   to rule out.
+- **`overrides` in `package.json` only clear dev-tool security alerts.** Jest
+  and `standard` (eslint 8) still ask for `glob`, `minimatch` and `rimraf`
+  versions with advisories, and no newer release of them fixes that. Each
+  override is limited to the vulnerable range, because eslint 8 calls
+  `minimatch` 3 as a function and would break on 11. None of them touch a
+  runtime package. `npm explain <pkg>` shows what each parent asks for
+  (`overridden ... (was "^13.0.6")`); drop an override once no parent asks
+  for a vulnerable version.
 - **`test` (in `.github/workflows/nodejs.yml`) and `Validate PR Title` are
   required status checks**, declared in `cru-terraform`, not here. Renaming
   either job silently drops the gate.
