@@ -3,9 +3,10 @@ name: Conventional Commits
 # The repo is squash-only, so the PR title becomes the squash commit subject.
 # This validates the title is a valid Conventional Commit so the history stays
 # machine-readable (and stays release-tooling-ready). Scope is optional (both
-# `feat:` and `feat(handlers):` are fine); `deps` is allowed to match
-# Dependabot's npm prefix (.github/dependabot.yml). "Validate PR Title" is a
-# required check in the repo's branch ruleset.
+# `feat:` and `feat(handlers):` are fine). Every `commit-message.prefix` in
+# .github/dependabot.yml (deps, ci, docker) must appear in `types` below, or
+# those PRs fail this check and can never merge.
+# "Validate PR Title" is a required check in the repo's branch ruleset.
 #
 # Deliberately carries NO branch filter, so it reports on every pull_request
 # regardless of base branch.
@@ -37,6 +38,7 @@ jobs:
             docs
             build
             deps
+            docker
             perf
             refactor
             revert
