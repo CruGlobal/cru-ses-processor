@@ -112,7 +112,8 @@ reports `rollback-safe (no database migrations)`. Nothing to configure.
     `SNS_ALL_SES_EVENTS_ARN`, `PROJECT_NAME` and `ENVIRONMENT` (the module
     force-sets those two), the `DD_*` extension variables, and `CRU_FLAGS_URL`.
     Optional: `ROLLBAR_ENDPOINT`, the full item URL error reports are posted
-    to. When it is unset, the Rollbar SDK posts to `api.rollbar.com`.
+    to, trailing slash kept (`.../api/1/item/`): the SDK posts to that exact
+    path. When it is unset, the Rollbar SDK posts to `api.rollbar.com`.
     `ROLLBAR_ACCESS_TOKEN` must belong to whichever endpoint is in use.
   - Injected by the secrets-lambda-extension from SSM: `ROLLBAR_ACCESS_TOKEN`.
   - Baked into the image: **`DD_VERSION` only.** That is the single build-time

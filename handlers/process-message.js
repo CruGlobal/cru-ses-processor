@@ -2,6 +2,7 @@ import { PublishCommand, SNSClient } from '@aws-sdk/client-sns'
 import rollbar from '../config/rollbar'
 import SesMessage from '../models/ses-message'
 import DataDogMetrics from '../models/datadog-metrics'
+import reportContext from './report-context'
 
 export const handler = async (lambdaEvent) => {
   try {
@@ -28,7 +29,7 @@ export const handler = async (lambdaEvent) => {
         .send()
     ])
   } catch (error) {
-    await rollbar.error('process-message error', error, { lambdaEvent })
+    await rollbar.error('process-message error', error, reportContext(lambdaEvent))
     throw error
   }
 }
