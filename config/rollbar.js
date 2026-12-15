@@ -6,6 +6,8 @@ import { includes } from 'lodash'
 const rollbar = new Rollbar({
   // https://rollbar.com/docs/notifier/rollbar.js/#configuration-reference
   accessToken: process.env.ROLLBAR_ACCESS_TOKEN,
+  // Full item URL. When unset, the SDK posts to api.rollbar.com
+  endpoint: process.env.ROLLBAR_ENDPOINT,
   // Enable rollbar on staging and production
   enabled: includes(['staging', 'production'], process.env.ENVIRONMENT),
   payload: {
