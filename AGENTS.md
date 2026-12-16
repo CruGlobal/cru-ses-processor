@@ -127,6 +127,12 @@ reports `rollback-safe (no database migrations)`. Nothing to configure.
   Keep it that way: an unpinned input means two builds of the same commit can
   produce different runtimes, which is exactly what promoting a digest is meant
   to rule out.
+- **The final stage upgrades its OS packages to a minimum Amazon Linux 2023
+  release** (`AL2023_RELEASE` in the Dockerfile), because the Lambda base image
+  trails Amazon Linux security fixes. The `node` and `lambda/nodejs` base tags
+  follow the Node major in `.tool-versions` and float, so this is a floor, not
+  a pin. Dependabot cannot see `AL2023_RELEASE`: bump it by hand when Inspector
+  reports Amazon Linux packages with a fix available.
 - **`overrides` in `package.json` only clear dev-tool security alerts.** Jest
   and `standard` (eslint 8) still ask for `glob`, `minimatch` and `rimraf`
   versions with advisories, and no newer release of them fixes that. Each
