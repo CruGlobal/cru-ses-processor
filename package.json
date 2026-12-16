@@ -23,7 +23,7 @@
     "@babel/preset-env": "^8.1.5",
     "@types/jest": "^30.0.0",
     "babel-jest": "^30.5.1",
-    "dotenv": "^16.5.0",
+    "dotenv": "^18.0.10",
     "esbuild": "^0.28.2",
     "jest": "^30.5.1",
     "standard": "^17.1.2"
