@@ -34,6 +34,19 @@ ARG NODE_VERSION=latest
 # Use AWS Lambda Node.js base image for the final image
 FROM public.ecr.aws/lambda/nodejs:${NODE_VERSION}
 
+# The Lambda base image trails Amazon Linux security fixes, and its package repo
+# is locked to the release it was built from, so a plain `dnf upgrade` finds
+# nothing. Upgrade the OS packages to at least this Amazon Linux 2023 release.
+# It is a floor, not a pin: the base tag floats, and once AWS ships a newer base
+# this step changes nothing. The base image's dnf.conf skips an unreachable repo
+# and exits 0, so the setopt makes a CDN outage or a bad release fail the build
+# instead of shipping the old packages. To bump it, build once with
+# DOCKER_ARGS="--build-arg AL2023_RELEASE=latest" ./build.sh and read
+# `rpm -q --qf '%{VERSION}\n' system-release` inside that image.
+ARG AL2023_RELEASE=2023.12.20261215
+RUN dnf --releasever=${AL2023_RELEASE} --setopt=amazonlinux.skip_if_unavailable=0 \
+      upgrade -y && dnf clean all
+
 # NOTHING environment-specific is baked into this image. Pipeline v2 builds once
 # and promotes the same bytes from release-candidate to production, so the old
 # ARG/ENV PROJECT_NAME + ENVIRONMENT + BUILD_NUMBER trio is gone: the
