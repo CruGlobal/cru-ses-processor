@@ -16,10 +16,10 @@ RUN npm run build
 # promotes those exact bytes to production, so every build input has to be a
 # fixed version: `releases/latest/download/...` meant two builds of the same
 # commit could ship different runtimes. v1.0.2 made BUILD_NUMBER optional,
-# which is what lets this image stop baking it (below). v1.0.3 is built with
-# Go 1.27.3, which clears the Go standard library CVEs in the v1.0.2 binary.
+# which is what lets this image stop baking it (below). v1.2.0 is built with
+# Go 1.27.5, which clears the Go standard library CVEs in the v1.0.3 binary.
 FROM public.ecr.aws/docker/library/alpine:3.25.0 AS extension
-ARG SECRETS_EXTENSION_VERSION=v1.0.3
+ARG SECRETS_EXTENSION_VERSION=v1.2.0
 RUN mkdir -p /opt/secrets-lambda-extension && \
     wget https://github.com/CruGlobal/secrets-lambda-extension/releases/download/${SECRETS_EXTENSION_VERSION}/secrets-lambda-extension-linux-amd64.tar.gz -q -O - |tar -xzC /opt/secrets-lambda-extension/
 
