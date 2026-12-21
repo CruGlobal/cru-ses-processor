@@ -1,0 +1,28 @@
+name: CI
+# Runs on every pull request. The job name `lint-and-build` is what shows up as
+# the status check, and it is marked required in the repo's branch ruleset
+# (managed in cru-terraform, not here). Don't rename it without updating the
+# ruleset, or merges will block on a check that never reports.
+on:
+  pull_request:
+
+jobs:
+  lint-and-build:
+    name: lint-and-build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: .tool-versions
+      - name: Read the golangci-lint version from .tool-versions
+        id: lintver
+        run: echo "version=v$(awk '$1=="golangci-lint"{print $2}' .tool-versions)" >> "$GITHUB_OUTPUT"
+      - name: Lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: ${{ steps.lintver.outputs.version }}
+      - name: Build
+        run: go build -tags lambda.norpc ./...
+      - name: Test
+        run: go test -tags lambda.norpc -race ./...

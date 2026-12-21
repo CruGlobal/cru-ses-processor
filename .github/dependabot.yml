@@ -13,13 +13,13 @@
 version: 2
 
 updates:
-  - package-ecosystem: "npm"
+  - package-ecosystem: "gomod"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
     groups:
-      npm-dependencies:
+      gomod-dependencies:
         patterns:
           - "*"
         update-types:
@@ -45,14 +45,14 @@ updates:
       prefix: "ci"
       include: "scope"
 
-  # Docker earns its place only because the Dockerfile now pins two base images
-  # to literal tags — alpine (the stage that fetches the secrets extension) and
-  # the Datadog lambda-extension, which was moved into a named FROM stage
-  # precisely so Dependabot can see it. Dependabot parses FROM lines statically
-  # and never runs the build, so the other two FROMs are invisible to it by
-  # design: they are `${NODE_VERSION}`, supplied by build.sh from .tool-versions,
-  # and resolve to the `latest` ARG placeholder — which Dependabot skips rather
-  # than bumping. Node's version lives in .tool-versions; bump it there.
+  # Docker earns its place only because the Dockerfile pins two base images to
+  # literal tags: alpine (the stage that fetches the secrets extension) and the
+  # Datadog lambda-extension, which sits in a named FROM stage precisely so
+  # Dependabot can see it. Dependabot parses FROM lines statically and never
+  # runs the build, so the golang builder is invisible to it by design: its tag
+  # is `${GO_VERSION}`, supplied by build.sh from .tool-versions. Go's version
+  # lives in .tool-versions and go.mod; bump it there. The Lambda base image
+  # tag (provided:al2023) has no version to bump.
   - package-ecosystem: "docker"
     directory: "/"
     schedule:

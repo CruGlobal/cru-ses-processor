@@ -18,17 +18,42 @@ no HTTP surface and no URL.
 
 ## The loop
 
-- **Unit tests are the loop** — `npm test` (jest). The suite is offline and
-  fast; `tests/setup.js` loads `.env.test`.
-- **Lint** — `npm run lint` (`standard`). CI runs lint and test together.
-- **Build the bundle** — `npm run build` (esbuild → `dist/process-message.js`,
-  CJS, with `datadog-lambda-js` and `dd-trace` deliberately left **external**).
-- **Build the image** — `./build.sh` (reads the Node major from
+The app is **Go** (the version is pinned in `.tool-versions` and `go.mod`). The
+image builds with the `lambda.norpc` tag, so build, test and lint with it too.
+
+- **Unit tests are the loop**: `go test -tags lambda.norpc -race ./...`. The
+  suite is offline and fast. The sample notifications are in `testdata/`.
+- **Lint**: `golangci-lint run` (settings in `.golangci.yml`, version in
+  `.tool-versions`). CI runs lint, build and test together.
+- **Build the image**: `./build.sh` (reads the Go version from
   `.tool-versions`). Pass extra flags through `$DOCKER_ARGS`.
 
-`handlers/process-message.js` exports **`handler`**. Keep that entry point and
-export name: the Terraform module's `handler = "process-message.handler"`, the
-esbuild `--outfile`, and the release-candidate verify command all depend on it.
+Where things are:
+
+- `cmd/handler/` is the function. `main.go` wires it up, `handler.go` handles
+  one SNS event, `errors.go` reports errors.
+- `internal/sesmessage/` reads the SES notification and builds the SNS message
+  attributes. **This is the public contract.**
+- `internal/metrics/` builds the Datadog metrics and their tags, and writes
+  them to the Datadog extension as DogStatsD packets. It writes the packets
+  itself, because each point carries the time the mail was sent, and Datadog's
+  Go Lambda library drops that timestamp when the extension is running.
+
+The image runs `cmd/handler` as `bootstrap` on Lambda's OS-only runtime. That
+runtime has no exec wrapper, so the Dockerfile's `ENTRYPOINT` starts the
+secrets wrapper itself, and the wrapper then starts the function. Keep that
+line. To run the image locally, skip the wrapper, which needs AWS access:
+
+```sh
+docker run --rm -p 9000:8080 --entrypoint /lambda-entrypoint.sh <image> bootstrap
+```
+
+The Datadog extension in the image has no API key locally, so an invoke through
+that emulator does the work and then hangs. Read the container's logs instead of
+waiting for the reply.
+
+Keep `bootstrap -verify` working: it is the release-candidate verify command
+(see below), and `cru-terraform` names it.
 
 ## How this app ships
 
@@ -76,20 +101,21 @@ carries `RcMode: "verify"` instead:
   double-count every Datadog metric. So `cru-terraform` has **`prod/` only** —
   the missing `stage/` directory is the design, not an omission.
 - **What the gate actually does.** `deploy-candidate` pulls the candidate image
-  by digest and runs the app's `VerifyCommand` inside it —
-  `node -e "require('/var/task/process-message.js')"` — with **no environment,
-  no secrets, no network configuration**, and a hard 120s cap. A clean exit
-  marks the candidate promotable and writes the same release-candidate ledger
-  row a stage deploy would.
-- **What it covers:** the image starts, and the bundle plus its two external
-  runtime packages (`datadog-lambda-js`, `dd-trace`) load. That catches a broken
-  build, a missing external, a syntax error, a bad Node major, a mangled
-  `dist/` copy.
+  by digest and runs the app's `VerifyCommand` inside it,
+  `/var/task/bootstrap -verify`, with **no environment, no secrets, no network
+  configuration**, and a hard 120s cap. A clean exit marks the candidate
+  promotable and writes the same release-candidate ledger row a stage deploy
+  would.
+- **What it covers:** the binary is in the image and runs there, and the real
+  handler turns a sample delivery notification into one SNS publish, with the
+  SNS client and the metrics replaced by stand-ins (`verify` in
+  `cmd/handler/main.go`). That catches a broken build, a missing or misplaced
+  binary, and a binary built for the wrong platform.
 - **What it does NOT cover:** the SNS wiring, the IAM role, the SSM-injected
   secrets, the VPC, Datadog delivery, or whether a real notification is handled
   correctly. **A verify pass is a boot check, not an integration test.** If a
-  change touches the SNS contract in `models/ses-message.js`, the unit tests are
-  the only gate that will notice — write them.
+  change touches the SNS contract in `internal/sesmessage`, the unit tests are
+  the only gate that will notice. Write them.
 - **Promote is a deliberate human step.** Nothing auto-promotes. Because the
   gate is weaker than a stage soak, "promote it and watch Datadog" is part of
   the procedure, not an afterthought: after a promote, check the
@@ -111,38 +137,32 @@ reports `rollback-safe (no database migrations)`. Nothing to configure.
   - Set by Terraform: `SNS_SES_EVENTS_FILTERABLE_ARN` (the publish target),
     `SNS_ALL_SES_EVENTS_ARN`, `PROJECT_NAME` and `ENVIRONMENT` (the module
     force-sets those two), the `DD_*` extension variables, and `CRU_FLAGS_URL`.
-    Optional: `ROLLBAR_ENDPOINT`, the full item URL error reports are posted
-    to, trailing slash kept (`.../api/1/item/`): the SDK posts to that exact
-    path. When it is unset, the Rollbar SDK posts to `api.rollbar.com`.
-    `ROLLBAR_ACCESS_TOKEN` must belong to whichever endpoint is in use.
-  - Injected by the secrets-lambda-extension from SSM: `ROLLBAR_ACCESS_TOKEN`.
-  - Baked into the image: **`DD_VERSION` only.** That is the single build-time
-    identity value, and the reason the same bytes can run anywhere.
+    `ROLLBAR_ENDPOINT` is the full item URL error reports are posted to,
+    trailing slash kept (`.../api/1/item/`). Errors are reported only when both
+    it and `ROLLBAR_ACCESS_TOKEN` are set, so nothing is reported locally or in
+    CI.
+  - Injected by the secrets wrapper from SSM: `ROLLBAR_ACCESS_TOKEN`.
+  - Baked into the image: **`DD_VERSION` and `GIT_SHA` only.** They are the
+    build's identity (error reports send `GIT_SHA` as their code version), and
+    the reason the same bytes can run anywhere.
 - **Never bake an environment into the image.** The Dockerfile deliberately no
   longer declares `PROJECT_NAME`, `ENVIRONMENT` or `BUILD_NUMBER` build args;
   re-adding any of them breaks build-once/promote.
-- **Every build input is pinned** — the alpine stage, the
-  `secrets-lambda-extension` release, the Datadog `lambda-extension` image, and
-  the runtime `npm ci --omit=dev` driven by the committed `package-lock.json`.
+- **Every build input is pinned**: the Go toolchain (`.tool-versions`), the Go
+  modules (`go.mod` and `go.sum`), the alpine stage, the
+  `secrets-lambda-extension` release and the Datadog `lambda-extension` image.
   Keep it that way: an unpinned input means two builds of the same commit can
   produce different runtimes, which is exactly what promoting a digest is meant
-  to rule out.
+  to rule out. This is on purpose, and it is where this Dockerfile differs from
+  the `cru-app-template` Go stack, which tracks the latest extensions.
 - **The final stage upgrades its OS packages to a minimum Amazon Linux 2023
   release** (`AL2023_RELEASE` in the Dockerfile), because the Lambda base image
-  trails Amazon Linux security fixes. The `node` and `lambda/nodejs` base tags
-  follow the Node major in `.tool-versions` and float, so this is a floor, not
-  a pin. Dependabot cannot see `AL2023_RELEASE`: bump it by hand when Inspector
-  reports Amazon Linux packages with a fix available.
-- **`overrides` in `package.json` only clear dev-tool security alerts.** Jest
-  and `standard` (eslint 8) still ask for `glob`, `minimatch` and `rimraf`
-  versions with advisories, and no newer release of them fixes that. Each
-  override is limited to the vulnerable range, because eslint 8 calls
-  `minimatch` 3 as a function and would break on 11. None of them touch a
-  runtime package. `npm explain <pkg>` shows what each parent asks for
-  (`overridden ... (was "^13.0.6")`); drop an override once no parent asks
-  for a vulnerable version.
-- **`test` (in `.github/workflows/nodejs.yml`) and `Validate PR Title` are
-  required status checks**, declared in `cru-terraform`, not here. Renaming
+  trails Amazon Linux security fixes. The `lambda/provided:al2023` base tag
+  floats, so this is a floor, not a pin. Dependabot cannot see
+  `AL2023_RELEASE`: bump it by hand when Inspector reports Amazon Linux
+  packages with a fix available.
+- **`lint-and-build` (in `.github/workflows/ci.yml`) and `Validate PR Title`
+  are required status checks**, declared in `cru-terraform`, not here. Renaming
   either job silently drops the gate.
 - **Never commit secrets.** To run against a real environment's values, use
   `cru app impersonate -n cru-ses-processor -e production -- <command>`.
@@ -159,14 +179,12 @@ reports `rollback-safe (no database migrations)`. Nothing to configure.
   *presence* is the one thing that could switch the App back on.
 - **The v1 workflow, `.github/workflows/build-deploy-lambda.yml`, is gone.**
   `pipeline-v2.yml` is the only build. Don't bring back a push-triggered one.
-- **Commit history before onboarding is not Conventional Commits**, and
-  `package.json`'s `version: 1.0.0` is meaningless — there is no release-please
-  here. v2 versions releases with `release-*` image tags and the deployments
-  ledger.
-- **There is a backlog of open Dependabot security alerts** (46 at onboarding, 3
-  critical). Enabling version updates starts working it down; a burst of PRs is
-  expected, not a malfunction.
-- **`.env.test` is test fixture data**, not real configuration.
+- **Commit history before onboarding is not Conventional Commits**, and there
+  is no release-please here. v2 versions releases with `release-*` image tags
+  and the deployments ledger.
+- **The app was Node.js until the Go rewrite.** Old commits, PRs and Dependabot
+  alerts mention `handlers/process-message.js`, jest, esbuild and npm. None of
+  that exists any more.
 
 ## If you're not sure what to do
 
