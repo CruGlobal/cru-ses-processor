@@ -13,8 +13,8 @@
 # a candidate to. deploy-candidate takes its verify-candidate-aws path instead —
 # it pulls the candidate image by digest and runs the app's VerifyCommand inside
 # it, and a clean exit is what marks the candidate promotable. Same ledger row,
-# same Slack post, same promote afterwards; the gate is a bundle-load check
-# rather than a running environment.
+# same Slack post, same promote afterwards; the gate is a boot check
+# (`bootstrap -verify`) rather than a running environment.
 #
 # The whole v2 fleet builds nightly at 05:00 UTC — midnight EST, 1am EDT. The
 # clock time drifts an hour across DST, which is the deliberate wobble of a

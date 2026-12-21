@@ -33,3 +33,14 @@ recipients            | String.Array | A list of the intended recipients of the 
 }
 ```
 See [Filter Policies](https://docs.aws.amazon.com/sns/latest/dg/sns-subscription-filter-policies.html) for more examples and how to handle array fields.
+
+## Development
+The function is written in Go. The Go and golangci-lint versions are pinned in `.tool-versions`.
+
+```sh
+go test -tags lambda.norpc -race ./...   # unit tests
+golangci-lint run                        # lint
+./build.sh                               # build the container image
+```
+
+`AGENTS.md` describes the layout, how the app ships and where its infrastructure lives.
