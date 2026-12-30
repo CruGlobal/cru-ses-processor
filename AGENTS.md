@@ -63,12 +63,14 @@ Four things in the Dockerfile will bite you:
   own copies over them at start (AWS calls them "required paths"), and it can
   only do that if the image already has them. Distroless has neither, so the
   build stage makes them: an empty `resolv.conf` and a `hosts` with the
-  localhost lines (the Datadog wrapper calls `localhost:8124`). The first
-  distroless release left them out, and in production, inside the VPC, every
-  cold start hit the 10s init timeout. Docker always adds its own copies when
-  it runs a container, so local runs, the emulator and the verify gate all work
-  without them. To check, look in the image's layers (`docker save`, then list
-  the layer tars), not inside a running container.
+  localhost lines. The first distroless release left them out. With no
+  `hosts`, `localhost` went to DNS, and inside our VPC that lookup returns an
+  address that never answers. The Datadog wrapper calls `localhost:8124` at
+  start, so every cold start hung until the 10s init timeout, and the events
+  were dropped. Docker always adds its own copies when it runs a container, so
+  local runs, the emulator and the verify gate all work without them. To check,
+  look in the image's layers (`docker save`, then list the layer tars), not
+  inside a running container.
 
 To run the image locally, use AWS's Lambda Runtime Interface Emulator. The image
 has no emulator (and no shell) of its own, so mount one in. Start `bootstrap`

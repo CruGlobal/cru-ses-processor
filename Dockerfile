@@ -32,10 +32,11 @@ RUN GOOS=$TARGETOS GOARCH=$TARGETARCH \
 
 # The two files Lambda mounts its own copies over when it starts the function
 # (AWS "Required paths" for container images). Lambda can only mount over a
-# file that is already in the image, and distroless has neither. Without them
-# the function in our VPC timed out on every cold start. resolv.conf may be
-# empty; Lambda fills it with the VPC's DNS server. hosts needs the localhost
-# lines, because the Datadog wrapper calls http://localhost:8124 at start.
+# file that is already in the image, and distroless has neither. hosts is the
+# one that bit us: with no hosts file, `localhost` goes to DNS, and in our VPC
+# that lookup returns an address that never answers. The Datadog wrapper calls
+# http://localhost:8124 at start, so it hung until the 10s init timeout, on
+# every cold start. resolv.conf may be empty; Lambda supplies the DNS settings.
 RUN mkdir -p /out/etc && : > /out/etc/resolv.conf && \
     printf '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n' > /out/etc/hosts && \
     chmod 0644 /out/etc/resolv.conf /out/etc/hosts
