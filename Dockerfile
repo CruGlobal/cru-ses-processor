@@ -30,6 +30,16 @@ COPY . .
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -tags lambda.norpc -trimpath -ldflags="-s -w" -o /out/bootstrap ./cmd/handler
 
+# The two files Lambda mounts its own copies over when it starts the function
+# (AWS "Required paths" for container images). Lambda can only mount over a
+# file that is already in the image, and distroless has neither. Without them
+# the function in our VPC timed out on every cold start. resolv.conf may be
+# empty; Lambda fills it with the VPC's DNS server. hosts needs the localhost
+# lines, because the Datadog wrapper calls http://localhost:8124 at start.
+RUN mkdir -p /out/etc && : > /out/etc/resolv.conf && \
+    printf '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n' > /out/etc/hosts && \
+    chmod 0644 /out/etc/resolv.conf /out/etc/hosts
+
 # Datadog's Lambda extension, the static build. The plain tag is linked to
 # glibc and cannot start on the base below, and an extension that cannot start
 # fails the function's init. So keep the -alpine suffix when this moves.
@@ -50,6 +60,12 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 # Only the secrets binary. Its bash wrapper (secrets-wrapper) has no shell to
 # run in here; `secrets exec` below does the same job without one.
 COPY --from=build /out/secrets /opt/secrets-lambda-extension/bin/secrets
+
+# DNS settings and localhost for Lambda to mount over (see the build stage).
+# Docker always makes its own copies of these when it runs a container, so a
+# local run and the verify gate work without them and can't tell they are
+# missing. Look in the image's layers, not a running container, to check.
+COPY --from=build /out/etc/resolv.conf /out/etc/hosts /etc/
 
 # Datadog metrics, traces and logs: the Datadog wrapper in cmd/handler/main.go
 # sends this extension enhanced metrics and traces, internal/metrics sends it
