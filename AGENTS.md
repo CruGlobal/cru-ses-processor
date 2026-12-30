@@ -48,7 +48,7 @@ fails to start. Keep that line. Terraform sets the image command to `bootstrap`
 (the function's `handler`), so on Lambda the function starts as
 `/var/task/bootstrap bootstrap` and ignores that word. Keep it ignoring it.
 
-Three things in the Dockerfile will bite you:
+Four things in the Dockerfile will bite you:
 
 - **Nothing in the final image can be a script.** It has no shell, so no
   wrapper scripts, no `RUN` in the last stage, and no
@@ -59,6 +59,18 @@ Three things in the Dockerfile will bite you:
 - **`secrets` is built from source** at the version `go.mod`'s `tool` line pins.
   Move it with `go get -tool github.com/CruGlobal/secrets-lambda-extension@<version>`,
   not in the Dockerfile. Dependabot's Go updates bump it like any module.
+- **Keep `/etc/resolv.conf` and `/etc/hosts` in the image.** Lambda mounts its
+  own copies over them at start (AWS calls them "required paths"), and it can
+  only do that if the image already has them. Distroless has neither, so the
+  build stage makes them: an empty `resolv.conf` and a `hosts` with the
+  localhost lines. The first distroless release left them out. With no
+  `hosts`, `localhost` went to DNS, and inside our VPC that lookup returns an
+  address that never answers. The Datadog wrapper calls `localhost:8124` at
+  start, so every cold start hung until the 10s init timeout, and the events
+  were dropped. Docker always adds its own copies when it runs a container, so
+  local runs, the emulator and the verify gate all work without them. To check,
+  look in the image's layers (`docker save`, then list the layer tars), not
+  inside a running container.
 
 To run the image locally, use AWS's Lambda Runtime Interface Emulator. The image
 has no emulator (and no shell) of its own, so mount one in. Start `bootstrap`
@@ -148,11 +160,12 @@ carries `RcMode: "verify"` instead:
   binary, and a binary built for the wrong platform.
 - **What it does NOT cover:** the image's start chain (the gate replaces the
   entry point, so `secrets exec` and the Datadog extension never run), the SNS
-  wiring, the IAM role, the SSM-injected secrets, the VPC, Datadog delivery, or
-  whether a real notification is handled correctly. **A verify pass is a boot
-  check, not an integration test.** If a change touches the SNS contract in
-  `internal/sesmessage`, the unit tests are the only gate that will notice.
-  Write them.
+  wiring, the IAM role, the SSM-injected secrets, the VPC and DNS (Docker
+  creates `/etc/resolv.conf` and `/etc/hosts` itself, but Lambda needs them in
+  the image), Datadog delivery, or whether a real notification is handled
+  correctly. **A verify pass is a boot check, not an integration test.** If a
+  change touches the SNS contract in `internal/sesmessage`, the unit tests are
+  the only gate that will notice. Write them.
 - **Promote is a deliberate human step.** Nothing auto-promotes. Because the
   gate is weaker than a stage soak, "promote it and watch Datadog" is part of
   the procedure, not an afterthought: after a promote, check the
