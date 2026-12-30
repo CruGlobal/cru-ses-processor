@@ -22,7 +22,10 @@ jobs:
         uses: golangci/golangci-lint-action@v9
         with:
           version: ${{ steps.lintver.outputs.version }}
+      # `tool` also builds the image's secrets binary at the version go.mod
+      # pins, so a Go update that breaks it fails here and not in the nightly
+      # image build.
       - name: Build
-        run: go build -tags lambda.norpc ./...
+        run: go build -tags lambda.norpc ./... tool
       - name: Test
         run: go test -tags lambda.norpc -race ./...

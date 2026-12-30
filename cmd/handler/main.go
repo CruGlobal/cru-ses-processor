@@ -7,12 +7,14 @@
 //     can subscribe with a filter policy;
 //  2. sends a Datadog distribution metric for each recipient.
 //
-// The Dockerfile builds it as the bootstrap binary that Lambda's OS-only
-// runtime runs.
+// The Dockerfile builds it as /var/task/bootstrap. The image has no shell, and
+// its entry point, `secrets exec`, loads the app's SSM parameters into the
+// environment and then becomes this program.
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -31,9 +33,14 @@ import (
 )
 
 func main() {
-	verifyOnly := flag.Bool("verify", false,
-		"process a sample notification with no network calls, then exit")
-	flag.Parse()
+	verifyOnly, err := parseCommandLine(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err != nil {
+		// The flag package has printed the error and the usage.
+		os.Exit(2)
+	}
 
 	// JSON lines on stdout. Lambda passes them to the Datadog extension, which
 	// parses them into fields.
@@ -43,7 +50,7 @@ func main() {
 	// package, so send those straight to stdout to keep their level.
 	log.SetOutput(os.Stdout)
 
-	if *verifyOnly {
+	if verifyOnly {
 		if err := verify(context.Background()); err != nil {
 			fmt.Fprintln(os.Stderr, "verify failed:", err)
 			os.Exit(1)
@@ -61,13 +68,31 @@ func main() {
 	}
 
 	// The Datadog wrapper sends enhanced metrics and a trace for every call to
-	// the Datadog extension the Dockerfile copies into /opt. Keep it on the
-	// outside, so its trace records the error too.
+	// the Datadog extension the Dockerfile copies into /opt/extensions. Keep it
+	// on the outside, so its trace records the error too.
 	lambda.Start(ddlambda.WrapFunction(reportErrors(p.handle), nil))
 }
 
-// newProcessor builds the processor the function runs with. The secrets
-// wrapper has put the app's SSM parameters in the environment by now.
+// parseCommandLine reads the command line. Lambda runs the image's entry point
+// with the function's image command after it, and Terraform sets that command
+// from the function's handler, `bootstrap`. So on Lambda this program starts as
+// `/var/task/bootstrap bootstrap`. Flag parsing stops at that word, and the
+// function ignores it and anything after it. Don't start refusing extra
+// arguments: the function would then fail to start in production, and the
+// verify gate, which passes only -verify, would not notice.
+func parseCommandLine(args []string) (verifyOnly bool, err error) {
+	flags := flag.NewFlagSet("bootstrap", flag.ContinueOnError)
+	verify := flags.Bool("verify", false,
+		"process a sample notification with no network calls, then exit")
+	if err := flags.Parse(args); err != nil {
+		return false, err
+	}
+	return *verify, nil
+}
+
+// newProcessor builds the processor the function runs with. `secrets exec`,
+// the image's entry point, has put the app's SSM parameters in the
+// environment by now.
 func newProcessor(ctx context.Context) (*processor, error) {
 	topicARN := os.Getenv("SNS_SES_EVENTS_FILTERABLE_ARN")
 	if topicARN == "" {

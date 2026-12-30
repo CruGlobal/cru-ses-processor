@@ -39,18 +39,53 @@ Where things are:
   itself, because each point carries the time the mail was sent, and Datadog's
   Go Lambda library drops that timestamp when the extension is running.
 
-The image runs `cmd/handler` as `bootstrap` on Lambda's OS-only runtime. That
-runtime has no exec wrapper, so the Dockerfile's `ENTRYPOINT` starts the
-secrets wrapper itself, and the wrapper then starts the function. Keep that
-line. To run the image locally, skip the wrapper, which needs AWS access:
+The image runs `cmd/handler` as `/var/task/bootstrap` on Google's distroless
+`static-debian13:nonroot` base, which has no shell, no package manager and no C
+library. The Dockerfile's `ENTRYPOINT` is `secrets exec -- /var/task/bootstrap`:
+the secrets-lambda-extension's binary loads the app's SSM parameters into the
+environment, then becomes the function. If it can't load them, the function
+fails to start. Keep that line. Terraform sets the image command to `bootstrap`
+(the function's `handler`), so on Lambda the function starts as
+`/var/task/bootstrap bootstrap` and ignores that word. Keep it ignoring it.
+
+Three things in the Dockerfile will bite you:
+
+- **Nothing in the final image can be a script.** It has no shell, so no
+  wrapper scripts, no `RUN` in the last stage, and no
+  `docker run --entrypoint sh` to look around.
+- **Keep the Datadog tag's `-alpine` suffix.** The plain tag is linked to glibc,
+  which this base does not have. That extension cannot start, and an extension
+  that cannot start fails the function's init.
+- **`secrets` is built from source** at the version `go.mod`'s `tool` line pins.
+  Move it with `go get -tool github.com/CruGlobal/secrets-lambda-extension@<version>`,
+  not in the Dockerfile. Dependabot's Go updates bump it like any module.
+
+To run the image locally, use AWS's Lambda Runtime Interface Emulator. The image
+has no emulator (and no shell) of its own, so mount one in. Start `bootstrap`
+directly, which skips the secrets step, and hide the Datadog extension; both
+need AWS:
 
 ```sh
-docker run --rm -p 9000:8080 --entrypoint /lambda-entrypoint.sh <image> bootstrap
+# Once: download the emulator into your home folder. Colima shares only your
+# home folder with containers, so a mount from anywhere else comes up empty.
+mkdir -p ~/.aws-lambda-rie && curl -Lo ~/.aws-lambda-rie/aws-lambda-rie \
+  https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie-x86_64 \
+  && chmod +x ~/.aws-lambda-rie/aws-lambda-rie
+
+DOCKER_ARGS="--load -t cru-ses-processor" ./build.sh
+docker run --rm --platform linux/amd64 -p 9000:8080 \
+  -v ~/.aws-lambda-rie:/aws-lambda --tmpfs /opt/extensions \
+  --entrypoint /aws-lambda/aws-lambda-rie cru-ses-processor /var/task/bootstrap bootstrap
+
+# In another terminal: wrap a sample notification in an SNS event and send it.
+jq '{Records: [{Sns: {Message: tojson}}]}' testdata/delivery.json > /tmp/event.json
+curl -XPOST localhost:9000/2015-03-31/functions/function/invocations -d @/tmp/event.json
 ```
 
-The Datadog extension in the image has no API key locally, so an invoke through
-that emulator does the work and then hangs. Read the container's logs instead of
-waiting for the reply.
+Keep `--tmpfs /opt/extensions`: with the Datadog extension present, the emulator
+never finishes a call. Read the container's logs if a call seems to hang. With
+no AWS credentials the call fails at the SNS publish after a few seconds, which
+still shows the handler ran.
 
 Keep `bootstrap -verify` working: it is the release-candidate verify command
 (see below), and `cru-terraform` names it.
@@ -111,11 +146,13 @@ carries `RcMode: "verify"` instead:
   SNS client and the metrics replaced by stand-ins (`verify` in
   `cmd/handler/main.go`). That catches a broken build, a missing or misplaced
   binary, and a binary built for the wrong platform.
-- **What it does NOT cover:** the SNS wiring, the IAM role, the SSM-injected
-  secrets, the VPC, Datadog delivery, or whether a real notification is handled
-  correctly. **A verify pass is a boot check, not an integration test.** If a
-  change touches the SNS contract in `internal/sesmessage`, the unit tests are
-  the only gate that will notice. Write them.
+- **What it does NOT cover:** the image's start chain (the gate replaces the
+  entry point, so `secrets exec` and the Datadog extension never run), the SNS
+  wiring, the IAM role, the SSM-injected secrets, the VPC, Datadog delivery, or
+  whether a real notification is handled correctly. **A verify pass is a boot
+  check, not an integration test.** If a change touches the SNS contract in
+  `internal/sesmessage`, the unit tests are the only gate that will notice.
+  Write them.
 - **Promote is a deliberate human step.** Nothing auto-promotes. Because the
   gate is weaker than a stage soak, "promote it and watch Datadog" is part of
   the procedure, not an afterthought: after a promote, check the
@@ -141,7 +178,8 @@ reports `rollback-safe (no database migrations)`. Nothing to configure.
     trailing slash kept (`.../api/1/item/`). Errors are reported only when both
     it and `ROLLBAR_ACCESS_TOKEN` are set, so nothing is reported locally or in
     CI.
-  - Injected by the secrets wrapper from SSM: `ROLLBAR_ACCESS_TOKEN`.
+  - Injected from SSM by `secrets exec`, the image's entry point:
+    `ROLLBAR_ACCESS_TOKEN`.
   - Baked into the image: **`DD_VERSION` and `GIT_SHA` only.** They are the
     build's identity (error reports send `GIT_SHA` as their code version), and
     the reason the same bytes can run anywhere.
@@ -149,18 +187,21 @@ reports `rollback-safe (no database migrations)`. Nothing to configure.
   longer declares `PROJECT_NAME`, `ENVIRONMENT` or `BUILD_NUMBER` build args;
   re-adding any of them breaks build-once/promote.
 - **Every build input is pinned**: the Go toolchain (`.tool-versions`), the Go
-  modules (`go.mod` and `go.sum`), the alpine stage, the
-  `secrets-lambda-extension` release and the Datadog `lambda-extension` image.
+  modules (`go.mod` and `go.sum`, which also pin the `secrets-lambda-extension`
+  the image builds from source), the distroless base and the Datadog
+  `lambda-extension` image (both by digest).
   Keep it that way: an unpinned input means two builds of the same commit can
   produce different runtimes, which is exactly what promoting a digest is meant
   to rule out. This is on purpose, and it is where this Dockerfile differs from
   the `cru-app-template` Go stack, which tracks the latest extensions.
-- **The final stage upgrades its OS packages to a minimum Amazon Linux 2023
-  release** (`AL2023_RELEASE` in the Dockerfile), because the Lambda base image
-  trails Amazon Linux security fixes. The `lambda/provided:al2023` base tag
-  floats, so this is a floor, not a pin. Dependabot cannot see
-  `AL2023_RELEASE`: bump it by hand when Inspector reports Amazon Linux
-  packages with a fix available.
+- **The base stays patched through Dependabot.** Under build-once a new base
+  reaches production only with a commit, so Dependabot's docker PRs (the
+  distroless digest and the Datadog extension) are how fixes arrive. The base
+  holds six Debian data packages and no code, so there is little to fix.
+- **Datadog's `runtime` tag shows as unknown.** The extension reads it from
+  `AWS_EXECUTION_ENV` or the OS release file, which this base doesn't give it,
+  and it logs `Failed to read os-release file or extract runtime` at start.
+  That is expected. Don't fake the variable: it would be untrue of the image.
 - **`lint-and-build` (in `.github/workflows/ci.yml`) and `Validate PR Title`
   are required status checks**, declared in `cru-terraform`, not here. Renaming
   either job silently drops the gate.
@@ -182,6 +223,10 @@ reports `rollback-safe (no database migrations)`. Nothing to configure.
 - **Commit history before onboarding is not Conventional Commits**, and there
   is no release-please here. v2 versions releases with `release-*` image tags
   and the deployments ledger.
+- **The image was on Lambda's `provided:al2023` base until the distroless
+  move.** Old commits mention `AL2023_RELEASE`, `dnf upgrade`,
+  `/lambda-entrypoint.sh`, `secrets-wrapper` and the alpine stage that
+  downloaded it. None of that exists any more.
 - **The app was Node.js until the Go rewrite.** Old commits, PRs and Dependabot
   alerts mention `handlers/process-message.js`, jest, esbuild and npm. None of
   that exists any more.

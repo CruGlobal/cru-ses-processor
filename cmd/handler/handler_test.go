@@ -202,6 +202,34 @@ func TestVerify(t *testing.T) {
 	}
 }
 
+// TestParseCommandLine covers the ways the image starts this program. On
+// Lambda, the function's image command (`bootstrap`, from Terraform's handler)
+// follows the entry point, so it arrives as an argument. It must not stop the
+// function from starting, and the verify gate would not notice if it did.
+func TestParseCommandLine(t *testing.T) {
+	cases := []struct {
+		name   string
+		args   []string
+		verify bool
+	}{
+		{name: "on Lambda: the image command as an argument", args: []string{"bootstrap"}},
+		{name: "no arguments", args: nil},
+		{name: "the verify gate", args: []string{"-verify"}, verify: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseCommandLine(tc.args)
+			if err != nil || got != tc.verify {
+				t.Errorf("parseCommandLine(%q) = %v, %v; want %v, nil", tc.args, got, err, tc.verify)
+			}
+		})
+	}
+
+	if _, err := parseCommandLine([]string{"-nope"}); err == nil {
+		t.Error("parseCommandLine accepted an unknown flag")
+	}
+}
+
 func TestReportContext(t *testing.T) {
 	event := func(message string) events.SNSEvent {
 		return events.SNSEvent{Records: []events.SNSEventRecord{
