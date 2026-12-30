@@ -18,6 +18,13 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    allow:
+      # Dependabot's default: the modules this app imports.
+      - dependency-type: "direct"
+      # The image's secrets binary, built from go.mod's `tool` line. go.mod
+      # marks a tool's module `// indirect`, which the default above skips.
+      - dependency-name: "github.com/CruGlobal/secrets-lambda-extension"
+        dependency-type: "all"
     groups:
       gomod-dependencies:
         patterns:
@@ -45,14 +52,14 @@ updates:
       prefix: "ci"
       include: "scope"
 
-  # Docker earns its place only because the Dockerfile pins two base images to
-  # literal tags: alpine (the stage that fetches the secrets extension) and the
-  # Datadog lambda-extension, which sits in a named FROM stage precisely so
-  # Dependabot can see it. Dependabot parses FROM lines statically and never
-  # runs the build, so the golang builder is invisible to it by design: its tag
-  # is `${GO_VERSION}`, supplied by build.sh from .tool-versions. Go's version
-  # lives in .tool-versions and go.mod; bump it there. The Lambda base image
-  # tag (provided:al2023) has no version to bump.
+  # The Dockerfile's distroless base and the Datadog lambda-extension (its
+  # -alpine build, in a named FROM stage), both pinned by digest. Under
+  # build-once a new base only reaches the image when a commit does, so these
+  # PRs are how it stays patched. Ungrouped on purpose: a bad base or extension
+  # can then be reverted on its own. Dependabot parses FROM lines statically and
+  # never runs the build, so the golang builder is invisible to it by design:
+  # its tag is `${GO_VERSION}`, supplied by build.sh from .tool-versions. Go's
+  # version lives in .tool-versions and go.mod; bump it there.
   - package-ecosystem: "docker"
     directory: "/"
     schedule:

@@ -17,8 +17,8 @@ import (
 func setupErrorReporting() {
 	token, endpoint := os.Getenv("ROLLBAR_ACCESS_TOKEN"), os.Getenv("ROLLBAR_ENDPOINT")
 	// The Terraform module sets ROLLBAR_ENDPOINT on the function, but the token
-	// only arrives through the secrets wrapper. An endpoint with no token means
-	// the wrapper didn't run, or found no token, so say so loudly.
+	// only arrives through `secrets exec`, the image's entry point. An endpoint
+	// with no token means it didn't run, or found no token, so say so loudly.
 	if endpoint != "" && token == "" {
 		slog.Error("ROLLBAR_ENDPOINT is set but ROLLBAR_ACCESS_TOKEN is not; " +
 			"the function may be running without its secrets")

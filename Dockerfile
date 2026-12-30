@@ -7,81 +7,79 @@ FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/golang:${GO_VERSION
 
 WORKDIR /src
 
-# A static binary, so it runs on Lambda's OS-only runtime with nothing else.
+# Static binaries. The final image has no C library, no shell and nothing else
+# to link against, so every binary in it must stand alone.
 ENV CGO_ENABLED=0
+ARG TARGETOS
+ARG TARGETARCH
 
 # Download modules first so this layer caches between code changes.
 COPY go.mod go.sum ./
 RUN go mod download
 
+# The secrets-lambda-extension, built from source at the version go.mod pins
+# (it is a `tool` there, so Dependabot's Go updates move it). Built here, it
+# links against this app's Go and AWS SDK, not the ones the release tarball was
+# built with. It needs only go.mod, so it caches with the modules.
+RUN GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w" -o /out/secrets github.com/CruGlobal/secrets-lambda-extension
+
 COPY . .
-# Lambda's OS-only runtime runs a binary named bootstrap. The lambda.norpc tag
-# leaves out the RPC mode only the retired go1.x runtime used.
-ARG TARGETOS
-ARG TARGETARCH
+# The function, named bootstrap as Lambda's own base images name it. The
+# lambda.norpc tag leaves out the RPC mode only the retired go1.x runtime used.
 RUN GOOS=$TARGETOS GOARCH=$TARGETARCH \
     go build -tags lambda.norpc -trimpath -ldflags="-s -w" -o /out/bootstrap ./cmd/handler
 
-# Download and extract the secrets-lambda-extension. This stage only downloads
-# files, so it runs on the build machine's own platform. The tarball is the
-# linux-amd64 build, which matches the image build.sh asks for.
-#
-# PINNED, both the alpine base and the release. Pipeline v2 builds one image and
-# promotes those exact bytes to production, so every build input is a fixed
-# version: two builds of the same commit must not ship different runtimes.
-FROM --platform=$BUILDPLATFORM public.ecr.aws/docker/library/alpine:3.25.0 AS extension
-ARG SECRETS_EXTENSION_VERSION=v1.2.0
-RUN mkdir -p /opt/secrets-lambda-extension && \
-    wget https://github.com/CruGlobal/secrets-lambda-extension/releases/download/${SECRETS_EXTENSION_VERSION}/secrets-lambda-extension-linux-amd64.tar.gz -q -O - |tar -xzC /opt/secrets-lambda-extension/
+# Datadog's Lambda extension, the static build. The plain tag is linked to
+# glibc and cannot start on the base below, and an extension that cannot start
+# fails the function's init. So keep the -alpine suffix when this moves.
+# Pinned by version and digest; Dependabot's docker updates bump both.
+FROM public.ecr.aws/datadog/lambda-extension:107-alpine@sha256:7e99fbe9e32beb5a858633a4e0b245e33a730f5ec3009ce699a46974064d5e54 AS datadog
 
-# Datadog Lambda extension, pinned. A named stage rather than an inline
-# `COPY --from=public.ecr.aws/datadog/lambda-extension:latest` so the version is
-# a literal tag on a FROM line: reproducible, and visible to Dependabot's docker
-# ecosystem, which only ever parses FROM.
-FROM public.ecr.aws/datadog/lambda-extension:106 AS datadog-extension
-
-# Lambda's OS-only base image, the one for Go and other compiled languages.
-FROM public.ecr.aws/lambda/provided:al2023
-
-# The Lambda base image trails Amazon Linux security fixes, and its package repo
-# is locked to the release it was built from, so a plain `dnf upgrade` finds
-# nothing. Upgrade the OS packages to at least this Amazon Linux 2023 release.
-# It is a floor, not a pin: the base tag floats, and once AWS ships a newer base
-# this step changes nothing. The base image's dnf.conf skips an unreachable repo
-# and exits 0, so the setopt makes a CDN outage or a bad release fail the build
-# instead of shipping the old packages. To bump it, build once with
-# DOCKER_ARGS="--build-arg AL2023_RELEASE=latest" ./build.sh and read
-# `rpm -q --qf '%{VERSION}\n' system-release` inside that image.
-ARG AL2023_RELEASE=2023.12.20261215
-RUN dnf --releasever=${AL2023_RELEASE} --setopt=amazonlinux.skip_if_unavailable=0 \
-      upgrade -y && dnf clean all
+# A base with no shell, no package manager and no C library: certificates,
+# tzdata and a passwd file, and that is all. Fewer packages for Inspector to
+# flag, and nothing for an attacker to run. Pinned by digest, which Dependabot
+# bumps, because under build-once a new base only arrives with a commit.
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
 # NOTE: pipeline v2 is build-once. ONE env-agnostic image is promoted from
 # release-candidate to production, so nothing environment-specific may be baked
 # in. The aws/lambda/app Terraform module supplies PROJECT_NAME, ENVIRONMENT
 # and the DD_* settings as function environment variables at deploy time.
 
-# Copy the secrets-lambda-extension from the extension stage
-COPY --from=extension /opt/secrets-lambda-extension /opt/secrets-lambda-extension
+# Only the secrets binary. Its bash wrapper (secrets-wrapper) has no shell to
+# run in here; `secrets exec` below does the same job without one.
+COPY --from=build /out/secrets /opt/secrets-lambda-extension/bin/secrets
 
-# Setup DataDog metrics/logs: copy the lambda-extension. The Datadog wrapper in
-# cmd/handler/main.go sends it enhanced metrics and traces, internal/metrics
-# sends it the cru.sesv2.* metrics, and it forwards the logs.
-COPY --from=datadog-extension /opt/. /opt/
+# Datadog metrics, traces and logs: the Datadog wrapper in cmd/handler/main.go
+# sends this extension enhanced metrics and traces, internal/metrics sends it
+# the cru.sesv2.* metrics, and it forwards the logs. Lambda starts everything
+# in /opt/extensions before the function. Only that folder is copied: the
+# image's /opt/datadog_wrapper is a bash script for Java and .NET.
+COPY --from=datadog /opt/extensions/ /opt/extensions/
 
-# The function itself. The base image's runtime looks for it here.
-COPY --from=build /out/bootstrap ${LAMBDA_TASK_ROOT}/bootstrap
+# Where Lambda's own base image keeps the function, so the verify command
+# (/var/task/bootstrap -verify, set in cru-terraform) and anyone used to that
+# image find it in the same place.
+ENV LAMBDA_TASK_ROOT=/var/task
+WORKDIR /var/task
+COPY --from=build /out/bootstrap /var/task/bootstrap
 
-# Secrets. The OS-only runtime ignores AWS_LAMBDA_EXEC_WRAPPER, the way the
-# Node.js image started the secrets wrapper, so this image starts it itself.
-# The wrapper reads the app's SSM parameters into the environment, then runs
-# the base image's own entry point, which runs bootstrap. If the wrapper can't
-# read them, it exits and the function fails to start. Keep this line: without
-# it the function starts with no SNS topic ARN and no error reporting token.
-ENTRYPOINT ["/opt/secrets-lambda-extension/secrets-wrapper", "/lambda-entrypoint.sh"]
-# The base image's entry point needs a handler name and only passes it on as
-# _HANDLER, which bootstrap ignores. The Terraform module sets its own value,
-# and that is fine.
+# The start chain, with no shell anywhere in it:
+#
+#   secrets exec         puts the app's SSM parameters into the environment,
+#                        then becomes the next program
+#   /var/task/bootstrap  the function, which talks to the Lambda Runtime API
+#
+# If secrets can't read the parameters, it exits before bootstrap runs and the
+# function fails to start. Keep this line: without it the function starts with
+# no SNS topic ARN and no error reporting token.
+ENTRYPOINT ["/opt/secrets-lambda-extension/bin/secrets", "exec", "--", "/var/task/bootstrap"]
+# Terraform sets the function's image command from its `handler`, which is
+# `bootstrap`. That replaces only this line, so Lambda runs
+# `/var/task/bootstrap bootstrap`, and the function ignores the extra word (see
+# cmd/handler/main.go). This default matches it, so a local run starts the
+# same way.
 CMD ["bootstrap"]
 
 # The commit this image is built from, passed by build-candidate as
